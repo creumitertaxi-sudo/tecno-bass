@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#08101c" />
+<link rel="manifest" href="./manifest.json" />
+<title>Groove Brasil 3D PWA</title>
+<style>
+  :root {
+    --bg: #08101c;
+    --panel: #112036;
+    --border: #254066;
+    --text: #f3f7ff;
+    --muted: #9cb2d4;
+    --accent: #22e55f;
+    --gold: #ffd426;
+    --blue: #2998ff;
+    --danger: #ff4757;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: radial-gradient(circle at 50% 0%, #1a3f66 0%, #0b1628 58%, var(--bg) 100%);
+    color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    overflow: hidden;
+  }
+
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: 54px; z-index: 30;
+    background: rgba(8, 16, 28, 0.95); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; gap: 6px;
+  }
+  .player-pill { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .avatar {
+    width: 36px; height: 36px; border-radius: 50%; background: #193254; border: 2px solid var(--gold);
+    display: flex; align-items: center; justify-content: center; font-weight: 900; color: var(--accent);
+  }
+  .pname { font-size: 0.8rem; font-weight: 900; line-height: 1.1; }
+  .plvl { font-size: 0.68rem; color: #7dd3fc; font-weight: 800; }
+  .wallet { display: flex; gap: 6px; font-size: 0.76rem; font-weight: 900; }
+  .pill { background: #152946; border: 1px solid #325684; border-radius: 999px; padding: 3px 9px; }
+  .pill.gold { color: var(--gold); }
+  .pill.star { color: #fef08a; }
+
+  .screen {
+    position: fixed; top: 54px; bottom: 64px; left: 0; right: 0;
+    display: none; flex-direction: column; align-items: center; padding: 10px; overflow-y: auto;
+  }
+  .screen.active { display: flex; }
+  #game-screen { bottom: 0; padding: 0; overflow: hidden; }
+
+  .card {
+    width: 100%; max-width: 580px; background: rgba(17, 32, 54, 0.94);
+    border: 1px solid var(--border); border-radius: 14px; padding: 11px; margin-bottom: 9px;
+  }
+  .card-title {
+    font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted);
+    font-weight: 800; margin-bottom: 7px; display: flex; justify-content: space-between;
+  }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .input {
+    flex: 1; min-width: 160px; background: #0a1423; border: 1px solid var(--border);
+    color: var(--text); border-radius: 10px; padding: 8px 10px; font-weight: 700; font-size: 0.86rem;
+  }
+  .btn { border: none; border-radius: 10px; padding: 9px 12px; font-weight: 800; font-size: 0.82rem; cursor: pointer; }
+  .btn-green { background: linear-gradient(180deg, #34f574, #16a34a); color: #06150b; }
+  .btn-blue { background: linear-gradient(180deg, #38bdf8, #0284c7); color: #06121d; }
+  .btn-dark { background: #192d4a; color: var(--text); border: 1px solid var(--border); }
+
+  .model-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .model-card {
+    background: #0d1c31; border: 1px solid var(--border); border-radius: 10px; padding: 8px 6px;
+    text-align: center; cursor: pointer; font-size: 0.73rem; font-weight: 800;
+  }
+  .model-card.active { border-color: var(--accent); background: #12343a; }
+
+  .upg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .upg-btn {
+    background: #0d1c31; border: 1px solid var(--border); border-radius: 10px; padding: 8px;
+    color: var(--text); font-size: 0.74rem; font-weight: 800; cursor: pointer; text-align: left;
+  }
+
+  .phase-item {
+    background: #0d1c31; border: 1px solid var(--border); border-radius: 11px;
+    padding: 9px 11px; display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 6px; cursor: pointer;
+  }
+  .phase-item.selected { border-color: var(--accent); background: #11313a; }
+
+  .bottom-nav {
+    position: fixed; bottom: 0; left: 0; right: 0; height: 64px; z-index: 30;
+    background: rgba(8, 15, 27, 0.98); border-top: 1px solid var(--border);
+    display: grid; grid-template-columns: repeat(4, 1fr);
+  }
+  .nav-btn {
+    background: transparent; border: none; color: var(--muted); font-size: 0.7rem; font-weight: 800;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer;
+  }
+  .nav-btn span { font-size: 1.15rem; }
+  .nav-btn.active { color: var(--accent); }
+
+  /* GAME 3D OVERLAY */
+  .game-hud {
+    position: relative; width: 100%; max-width: 620px; padding: 8px 10px; z-index: 15;
+    background: linear-gradient(180deg, rgba(8,13,24,0.95), rgba(8,13,24,0));
+  }
+  .hud-row { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; font-weight: 800; gap: 6px; }
+  .bars { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 5px; font-size: 0.72rem; }
+  .bar { height: 7px; background: #192a44; border-radius: 999px; overflow: hidden; margin-top: 2px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); transition: width 0.08s linear; }
+  .bar.hp > i { background: linear-gradient(90deg, #ff4757, #ffd426, #22e55f); }
+  .bar.rival > i { background: var(--danger); }
+
+  .stage-wrap { position: relative; width: 100%; max-width: 620px; flex: 1; overflow: hidden; }
+  #threeHost { width: 100%; height: 100%; }
+
+  .countdown {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    font-size: 3.4rem; font-weight: 900; color: var(--gold); text-shadow: 0 6px 28px rgba(0,0,0,0.85);
+    pointer-events: none; z-index: 25;
+  }
+  .countdown.show { display: flex; }
+
+  .judge {
+    position: absolute; top: 12%; left: 50%; transform: translateX(-50%);
+    padding: 5px 14px; border-radius: 999px; font-weight: 900; font-size: 0.86rem;
+    pointer-events: none; opacity: 0; transition: opacity 0.1s; z-index: 22;
+  }
+  .judge.show { opacity: 1; }
+
+  .hex-bar {
+    position: relative; width: 100%; max-width: 620px; height: 104px;
+    display: grid; gap: 6px; padding: 6px 10px 12px; z-index: 20;
+    background: linear-gradient(180deg, rgba(8,13,24,0.08), rgba(8,13,24,0.98));
+  }
+  .hex-btn { border: none; background: transparent; cursor: pointer; touch-action: manipulation; }
+  .hex-shape {
+    width: 100%; height: 72px;
+    clip-path: polygon(18% 0%, 82% 0%, 100% 50%, 82% 100%, 18% 100%, 0% 50%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #081018; font-weight: 900; font-size: 0.96rem;
+    box-shadow: inset 0 0 0 3px rgba(255,255,255,0.55); transition: transform 0.06s, filter 0.08s;
+  }
+  .hex-btn.beat .hex-shape { transform: scale(1.06); filter: brightness(1.18); }
+  .hex-btn.active .hex-shape { transform: scale(0.92); filter: brightness(1.52); }
+
+  .power-bar {
+    width: 100%; max-width: 620px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    padding: 0 10px 10px; background: #080d18; z-index: 20;
+  }
+  .power-btn {
+    background: #14253e; border: 1px solid #355885; color: #fff; border-radius: 10px;
+    padding: 7px; font-size: 0.76rem; font-weight: 800; cursor: pointer;
+  }
+
+  .modal {
+    position: fixed; inset: 0; background: rgba(5,9,18,0.9); display: none;
+    align-items: center; justify-content: center; padding: 16px; z-index: 50;
+  }
+  .modal.active { display: flex; }
+  .modal-box {
+    width: 100%; max-width: 390px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 18px; padding: 20px; text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="player-pill" id="openProfile">
+    <div class="avatar" id="topAvatar">C</div>
+    <div>
+      <div class="pname" id="topName">Clenilson_Bass</div>
+      <div class="plvl" id="topLvl">LVL 0 • 0/100 XP</div>
+    </div>
+  </div>
+  <div class="wallet">
+    <div class="pill gold" id="topCoins">$ 250</div>
+    <div class="pill star" id="topStars">★ 50</div>
+  </div>
+</div>
+
+<!-- ABA 1: BAIXO 3D & FASES -->
+<div id="tab-bass" class="screen active">
+  <div class="card">
+    <div class="card-title"><span>Galeria de Baixos (4, 5 e 6 Cordas)</span><span id="equippedLabel">Jazz 4 Cordas</span></div>
+    <div class="model-grid" id="modelGrid"></div>
+    <div class="row" style="margin-top:8px;justify-content:space-between;">
+      <button class="btn btn-dark" id="colorBtn">Cor: <span id="colorLabel">Azul</span></button>
+      <span style="font-size:0.74rem;color:var(--muted)" id="windowInfo">Janela: ±110ms / ±210ms</span>
+    </div>
+    <div class="upg-grid" id="upgGrid"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Fases &amp; Detecção de Graves</span><span id="phaseStrings">4 Cordas</span></div>
+    <div id="phaseList"></div>
+    <div class="row" style="margin-top:6px;">
+      <label class="btn btn-blue" style="flex:1;text-align:center;">
+        📂 Áudio da Galeria <input type="file" id="audioInput" accept="audio/*" style="display:none;" />
+      </label>
+      <button class="btn btn-green" style="flex:1.25;" id="playStageBtn">▶ JOGAR 3D</button>
+    </div>
+    <div id="audioStatus" style="font-size:0.74rem;color:#7dd3fc;margin-top:6px;">Ritmo da fase ativo.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Latência (Fone / Bluetooth)</span><span id="offsetLabel">0 ms</span></div>
+    <input type="range" id="offsetSlider" min="-150" max="150" step="10" value="0" style="width:100%;" />
+  </div>
+</div>
+
+<!-- ABA 2: BANDA -->
+<div id="tab-band" class="screen">
+  <div class="card">
+    <div class="card-title"><span>Jogador (IndexedDB v2 Migrado)</span></div>
+    <div class="row">
+      <input class="input" id="nameInput" placeholder="Nome do jogador..." />
+      <button class="btn btn-green" id="saveNameBtn">Salvar</button>
+    </div>
+  </div>
+</div>
+
+<!-- ABA 3: BATALHA -->
+<div id="tab-battle" class="screen">
+  <div class="card">
+    <div class="card-title"><span>Batalha vs The Teachers</span></div>
+    <p style="margin:0 0 8px;font-size:0.84rem;color:var(--muted);">Se sua energia chegar a 0%, você pode recuperar com $80 ou usar Pedal/Ajuda.</p>
+    <button class="btn btn-green" style="width:100%;" id="startBattleBtn">⚔️ INICIAR BATALHA 3D</button>
+  </div>
+</div>
+
+<!-- ABA 4: PERFIL -->
+<div id="tab-profile" class="screen">
+  <div class="card">
+    <div class="card-title"><span>Perfil da Banda</span></div>
+    <div id="profileBox" style="font-size:0.86rem;line-height:1.7;"></div>
+  </div>
+</div>
+
+<!-- JOGO 3D -->
+<div id="game-screen" class="screen">
+  <div class="game-hud">
+    <div class="hud-row">
+      <button class="btn btn-dark" id="exitBtn">← Sair</button>
+      <span id="hudTitle">Fase 1</span>
+      <span id="hudCombo">x1</span>
+    </div>
+    <div class="bars">
+      <div><span id="hudPName">Clenilson_Bass</span>: <b id="hudPPts">0</b><div class="bar hp"><i id="hpBar" style="width:100%"></i></div></div>
+      <div style="text-align:right;">The Teachers: <b id="hudRPts">0</b><div class="bar rival"><i id="rivalBar" style="width:0%"></i></div></div>
+    </div>
+  </div>
+  <div class="stage-wrap">
+    <div id="threeHost"></div>
+    <div class="countdown" id="countdown">3</div>
+    <div class="judge" id="judge">PERFECT</div>
+  </div>
+  <div class="hex-bar" id="hexBar"></div>
+  <div class="power-bar">
+    <button class="power-btn" id="pedalBtn">🎛️ Pedal (Cura +35%) x<span id="pedalHud">1</span></button>
+    <button class="power-btn" id="helpBtn">⚡ Ajuda Pro (5s) x<span id="helpHud">1</span></button>
+  </div>
+</div>
+
+<div class="modal" id="endModal">
+  <div class="modal-box">
+    <h2 id="endTitle" style="margin:0;color:var(--accent);">VITÓRIA!</h2>
+    <p id="endSub" style="color:var(--muted);font-size:0.84rem;margin:6px 0 12px;"></p>
+    <div id="endStats" style="font-size:0.9rem;line-height:1.65;margin-bottom:14px;"></div>
+    <div class="row" style="justify-content:center;">
+      <button class="btn btn-blue" id="reviveBtn" style="display:none;">Recuperar ($80)</button>
+      <button class="btn btn-green" id="closeEndBtn">Continuar</button>
+    </div>
+  </div>
+</div>
+
+<nav class="bottom-nav" id="bottomNav">
+  <button class="nav-btn active" data-tab="tab-bass"><span>🎸</span>Baixo</button>
+  <button class="nav-btn" data-tab="tab-band"><span>👤</span>Jogador</button>
+  <button class="nav-btn" data-tab="tab-battle"><span>⚔️</span>Batalha</button>
+  <button class="nav-btn" data-tab="tab-profile"><span>🏆</span>Perfil</button>
+</nav>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
+import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js";
+
+// ========== CONSTANTES ==========
+const BASS_MODELS = [
+  { id: "jazz4", name: "Jazz 4C",    strings: 4, price: 0,   glb: "./assets/models/bass_4.glb" },
+  { id: "prec4", name: "Precision",  strings: 4, price: 180, glb: "./assets/models/bass_4.glb" },
+  { id: "mod5",  name: "Modern 5C",  strings: 5, price: 320, glb: "./assets/models/bass_5.glb" },
+  { id: "web5",  name: "Spider 5C",  strings: 5, price: 480, glb: "./assets/models/bass_5.glb" },
+  { id: "ext6",  name: "Extend 6C",  strings: 6, price: 650, glb: "./assets/models/bass_6.glb" },
+  { id: "crim6", name: "Crimson 6C", strings: 6, price: 900, glb: "./assets/models/bass_6.glb" }
+];
+const COLORS = [
+  { name: "Azul", hex: 0x2998ff }, { name: "Vermelho", hex: 0xff3b5c },
+  { name: "Verde", hex: 0x22e55f }, { name: "Ouro", hex: 0xffd426 }
+];
+const LANE_HEX = [0xff3b5c, 0x22e55f, 0x2998ff, 0xffd426, 0xa855f7, 0x00f5d4];
+const LANE_CSS = ["#ff3b5c", "#22e55f", "#2998ff", "#ffd426", "#a855f7", "#00f5d4"];
+const LABELS = { 4: ["E","A","D","G"], 5: ["B","E","A","D","G"], 6: ["B","E","A","D","G","C"] };
+const KEYS = ["a","s","d","f","g","h"];
+const PHASES = [
+  { id: 0, name: "1. Sertanejo Raiz", strings: 4, bpm: 84,  duration: 46 },
+  { id: 1, name: "2. Pop Nacional",   strings: 4, bpm: 100, duration: 52 },
+  { id: 2, name: "3. Bossa Groove",   strings: 5, bpm: 112, duration: 56 },
+  { id: 3, name: "4. Samba 5",        strings: 5, bpm: 124, duration: 60 },
+  { id: 4, name: "5. Forró 6",        strings: 6, bpm: 134, duration: 64 },
+  { id: 5, name: "6. Rock 6 Cordas",  strings: 6, bpm: 146, duration: 70 }
+];
+
+// ========== INDEXEDDB v2 + MIGRAÇÃO SEGURA ==========
+const DB_NAME = "GrooveBrasil3D_v2";
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 2);
+    req.onupgradeneeded = e => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains("player")) db.createObjectStore("player", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("tracks")) db.createObjectStore("tracks", { keyPath: "id" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function dbPut(store, data) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).put(data);
+    tx.oncomplete = () => res(true); tx.onerror = () => rej(tx.error);
+  });
+}
+async function dbGet(store, id) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, "readonly");
+    const r = tx.objectStore(store).get(id);
+    r.onsuccess = () => res(r.result || null); r.onerror = () => rej(r.error);
+  });
+}
+
+let state = {
+  id: "main", name: "Clenilson_Bass", xp: 0, level: 0, coins: 250, stars: 50,
+  wins: 0, discs: 0, equippedBass: "jazz4", ownedBasses: ["jazz4"],
+  colorIdx: 0, offsetMs: 0, pedals: 1, helps: 1,
+  upgrades: { precision: 1, ease: 1 }, // 1..10
+  best: {}
+};
+
+function migrateLegacyState() {
+  const keys = ["groove_3d_bass_ls", "groove_brasil_duo_scores_v1"];
+  for (const k of keys) {
+    try {
+      const raw = localStorage.getItem(k);
+      if (!raw) continue;
+      const p = JSON.parse(raw);
+      if (p.name) state.name = p.name;
+      if (typeof p.coins === "number") state.coins = Math.max(state.coins, p.coins);
+      if (typeof p.stars === "number") state.stars = Math.max(state.stars, p.stars);
+      if (typeof p.xp === "number") state.xp = Math.max(state.xp, p.xp);
+      if (typeof p.level === "number") state.level = Math.max(state.level, p.level);
+      if (Array.isArray(p.ownedBasses)) state.ownedBasses = Array.from(new Set([...state.ownedBasses, ...p.ownedBasses]));
+      if (p.equippedBass) state.equippedBass = p.equippedBass;
+      if (p.best) state.best = { ...state.best, ...p.best };
+    } catch (_) {}
+  }
+}
+
+async function loadPlayer() {
+  migrateLegacyState();
+  try {
+    const saved = await dbGet("player", "main");
+    if (saved) state = { ...state, ...saved, upgrades: { ...state.upgrades, ...(saved.upgrades || {}) } };
+  } catch (_) {}
+  document.getElementById("nameInput").value = state.name;
+  document.getElementById("offsetSlider").value = state.offsetMs || 0;
+  renderUI();
+}
+async function savePlayer() {
+  localStorage.setItem("groove_3d_bass_ls", JSON.stringify(state));
+  try { await dbPut("player", state); } catch (_) {}
+  renderUI();
+}
+
+function getWindowsMs() {
+  const perfectMs = Math.max(55, 120 - (state.upgrades.precision - 1) * 7);
+  const hitMs = Math.min(285, 165 + (state.upgrades.ease - 1) * 12);
+  return { perfectMs, hitMs };
+}
+
+function addXP(v) {
+  state.xp += v;
+  while (state.xp >= 100 + state.level * 50) { state.xp -= 100 + state.level * 50; state.level++; }
+}
+
+let selectedPhase = 0, customBuffer = null, customDuration = 0, customNotes = null;
+let audioCtx = null, analyser = null, freqData = null, musicSource = null, musicStart = 0;
+
+function renderUI() {
+  const need = 100 + state.level * 50;
+  document.getElementById("topAvatar").textContent = (state.name[0] || "B").toUpperCase();
+  document.getElementById("topName").textContent = state.name;
+  document.getElementById("topLvl").textContent = `LVL ${state.level} • ${state.xp}/${need} XP`;
+  document.getElementById("topCoins").textContent = `$ ${state.coins}`;
+  document.getElementById("topStars").textContent = `★ ${state.stars}`;
+  document.getElementById("pedalHud").textContent = state.pedals;
+  document.getElementById("helpHud").textContent = state.helps;
+  document.getElementById("colorLabel").textContent = COLORS[state.colorIdx].name;
+  document.getElementById("offsetLabel").textContent = `${state.offsetMs} ms`;
+
+  const w = getWindowsMs();
+  document.getElementById("windowInfo").textContent = `Janela: ±${w.perfectMs}ms / ±${w.hitMs}ms`;
+
+  const eq = BASS_MODELS.find(b => b.id === state.equippedBass) || BASS_MODELS[0];
+  document.getElementById("equippedLabel").textContent = `${eq.name} (${eq.strings}c)`;
+
+  const mg = document.getElementById("modelGrid");
+  mg.innerHTML = "";
+  BASS_MODELS.forEach(m => {
+    const owned = state.ownedBasses.includes(m.id);
+    const d = document.createElement("div");
+    d.className = "model-card" + (m.id === state.equippedBass ? " active" : "");
+    d.innerHTML = `<div>${m.name}</div><small style="color:${owned ? "#22e55f" : "#ffd426"}">${owned ? "Equipar" : "$" + m.price}</small>`;
+    d.onclick = () => {
+      if (owned) state.equippedBass = m.id;
+      else if (state.coins >= m.price) { state.coins -= m.price; state.ownedBasses.push(m.id); state.equippedBass = m.id; addXP(35); }
+      savePlayer();
+    };
+    mg.appendChild(d);
+  });
+
+  const ug = document.getElementById("upgGrid");
+  ug.innerHTML = `
+    <button class="upg-btn" id="upgPrec">🎯 Precisão Nv ${state.upgrades.precision}/10 ($35)</button>
+    <button class="upg-btn" id="upgEase">🎸 Facilidade Nv ${state.upgrades.ease}/10 ($35)</button>
+  `;
+  document.getElementById("upgPrec").onclick = () => {
+    if (state.coins >= 35 && state.upgrades.precision < 10) { state.coins -= 35; state.upgrades.precision++; addXP(15); savePlayer(); }
+  };
+  document.getElementById("upgEase").onclick = () => {
+    if (state.coins >= 35 && state.upgrades.ease < 10) { state.coins -= 35; state.upgrades.ease++; addXP(15); savePlayer(); }
+  };
+
+  const pl = document.getElementById("phaseList");
+  pl.innerHTML = "";
+  PHASES.forEach(p => {
+    const d = document.createElement("div");
+    d.className = "phase-item" + (p.id === selectedPhase ? " selected" : "");
+    d.innerHTML = `<div><strong>${p.name}</strong><div style="font-size:0.72rem;color:var(--muted)">${p.strings} cordas • ${p.bpm} BPM</div></div><b style="color:var(--accent)">${state.best[p.id] ? state.best[p.id] + " pts" : p.strings + "c"}</b>`;
+    d.onclick = () => { selectedPhase = p.id; renderUI(); };
+    pl.appendChild(d);
+  });
+  document.getElementById("phaseStrings").textContent = `${PHASES[selectedPhase].strings} Cordas`;
+  document.getElementById("profileBox").innerHTML = `Jogador: <strong>${state.name}</strong><br>Nível: <strong>${state.level}</strong> • XP: <strong>${state.xp}</strong><br>Moedas: <strong>$${state.coins}</strong> • Vitórias: <strong>${state.wins}</strong> • Discos: <strong>${state.discs}</strong>`;
+}
+
+// ========== DETECÇÃO DE GRAVES (OfflineAudioContext) ==========
+async function detectBassNotes(audioBuffer, strings) {
+  const offline = new OfflineAudioContext(1, audioBuffer.length, audioBuffer.sampleRate);
+  const src = offline.createBufferSource();
+  src.buffer = audioBuffer;
+  const lp = offline.createBiquadFilter();
+  lp.type = "lowpass"; lp.frequency.value = 165;
+  src.connect(lp); lp.connect(offline.destination);
+  src.start(0);
+  const rendered = await offline.startRendering();
+  const ch = rendered.getChannelData(0);
+  const hop = Math.floor(rendered.sampleRate * 0.04);
+  const env = [];
+  for (let i = 0; i < ch.length; i += hop) {
+    let s = 0; const end = Math.min(ch.length, i + hop);
+    for (let j = i; j < end; j++) s += ch[j] * ch[j];
+    env.push(Math.sqrt(s / Math.max(1, end - i)));
+  }
+  const maxE = Math.max(0.0001, ...env);
+  const norm = env.map(v => v / maxE);
+  const notes = []; let lastT = 1.4;
+  for (let i = 2; i < norm.length - 2; i++) {
+    const t = i * 0.04;
+    if (t < 1.6 || t > audioBuffer.duration - 1.0) continue;
+    const avg = (norm[i-2]+norm[i-1]+norm[i]+norm[i+1]+norm[i+2]) / 5;
+    if (norm[i] >= norm[i-1] && norm[i] >= norm[i+1] && norm[i] > 0.35 && norm[i] > avg * 1.14 && (t - lastT) >= 0.22) {
+      const sustain = norm[i] > 0.8 ? 0.55 : 0;
+      notes.push({ time: t, lane: Math.min(strings - 1, Math.floor(norm[i] * strings)), sustain, hit: false, missed: false });
+      lastT = t;
+    }
+  }
+  return notes;
+}
+
+function buildPhaseNotes(phase) {
+  const step = 60 / phase.bpm, out = [];
+  let t = 1.6, i = 0;
+  while (t < phase.duration - 1.2) {
+    const sustain = i % 7 === 0 ? step * 1.2 : 0;
+    out.push({ time: t, lane: (i * 2 + Math.floor(Math.abs(Math.sin(i)) * phase.strings)) % phase.strings, sustain, hit: false, missed: false });
+    t += step; i++;
+  }
+  return out;
+}
+
+// ========== MOTOR THREE.JS 3D ==========
+const gltfLoader = new GLTFLoader();
+let scene, camera, renderer, stageLight, bassRig, handMesh, stringMeshes = [], laneGlowMeshes = [], noteObjs = [], particles = [];
+let running = false, rafId = null, notes = [], duration = 46, isBattle = false;
+let playerPts = 0, rivalPts = 0, hp = 100, combo = 0, maxCombo = 0, perfects = 0, greats = 0, misses = 0, helpTimer = 0;
+let simTime = 0, stringVib = [], laneFlash = [];
+
+function createProceduralBass(strings, colorHex) {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1.7, 0.28, 2.5),
+    new THREE.MeshStandardMaterial({ color: colorHex, metalness: 0.45, roughness: 0.35 })
+  );
+  body.position.set(0, 0.2, 5.2);
+  group.add(body);
+  const neck = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.16, 4.8),
+    new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.7 })
+  );
+  neck.position.set(0, 0.32, 2.2);
+  group.add(neck);
+  return group;
+}
+
+async function initScene(strings) {
+  const host = document.getElementById("threeHost");
+  host.innerHTML = "";
+  const w = host.clientWidth || 360, h = host.clientHeight || 420;
+
+  scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x08101c, 0.042);
+  camera = new THREE.PerspectiveCamera(56, w / h, 0.1, 100);
+  camera.position.set(0, 4.6, 8.6);
+  camera.lookAt(0, 0.3, -5.0);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setSize(w, h);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  host.appendChild(renderer.domElement);
+
+  scene.add(new THREE.AmbientLight(0x88a8d8, 0.95));
+  stageLight = new THREE.PointLight(COLORS[state.colorIdx].hex, 7, 30);
+  stageLight.position.set(0, 6.2, -2);
+  scene.add(stageLight);
+
+  const width = strings * 0.95, length = 23;
+  const board = new THREE.Mesh(
+    new THREE.BoxGeometry(width, 0.26, length),
+    new THREE.MeshStandardMaterial({ color: 0x191412, roughness: 0.78 })
+  );
+  board.position.set(0, -0.13, -length / 2 + 2.8);
+  scene.add(board);
+
+  // Bordas neon
+  const railMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
+  [-width/2, width/2].forEach(x => {
+    const r = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, length), railMat);
+    r.position.set(x, 0, -length/2 + 2.8);
+    scene.add(r);
+  });
+
+  // Trastes
+  const fretMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.85, roughness: 0.25 });
+  for (let z = -19; z <= 2; z += 2.3) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(width, 0.05, 0.12), fretMat);
+    f.position.set(0, 0.02, z);
+    scene.add(f);
+  }
+
+  // Cordas + Trilhos que acendem no impacto
+  stringMeshes = []; laneGlowMeshes = []; stringVib = []; laneFlash = [];
+  for (let i = 0; i < strings; i++) {
+    const x = -width/2 + ((i + 0.5) / strings) * width;
+    const str = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, length, 8), new THREE.MeshBasicMaterial({ color: LANE_HEX[i % 6] }));
+    str.rotation.x = Math.PI / 2; str.position.set(x, 0.14, -length/2 + 2.8);
+    scene.add(str); stringMeshes.push(str);
+
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(width / strings * 0.88, length),
+      new THREE.MeshBasicMaterial({ color: LANE_HEX[i % 6], transparent: true, opacity: 0, side: THREE.DoubleSide })
+    );
+    glow.rotation.x = -Math.PI / 2; glow.position.set(x, 0.02, -length/2 + 2.8);
+    scene.add(glow); laneGlowMeshes.push(glow);
+
+    stringVib.push(0); laneFlash.push(0);
+  }
+
+  // Linha alvo
+  const hitLine = new THREE.Mesh(new THREE.BoxGeometry(width, 0.08, 0.35), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  hitLine.position.set(0, 0.16, 1.8);
+  scene.add(hitLine);
+
+  // Mão / palheta 3D animada
+  handMesh = new THREE.Mesh(new THREE.SphereGeometry(0.35, 14, 14), new THREE.MeshStandardMaterial({ color: 0xffd426, emissive: 0x664400 }));
+  handMesh.position.set(0, 0.9, 2.3);
+  scene.add(handMesh);
+
+  // Modelo 3D do baixo (tenta glTF/GLB, cai para procedural)
+  const eq = BASS_MODELS.find(b => b.id === state.equippedBass) || BASS_MODELS[0];
+  bassRig = createProceduralBass(strings, COLORS[state.colorIdx].hex);
+  scene.add(bassRig);
+  gltfLoader.load(eq.glb, gltf => {
+    scene.remove(bassRig);
+    bassRig = gltf.scene;
+    bassRig.scale.set(0.65, 0.65, 0.65);
+    bassRig.position.set(0, 0.2, 5.2);
+    scene.add(bassRig);
+  }, undefined, () => {});
+
+  // Notas 3D + barra de sustain
+  noteObjs = notes.map(n => {
+    const grp = new THREE.Group();
+    const disc = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.36, 0.36, 0.22, 18),
+      new THREE.MeshStandardMaterial({ color: LANE_HEX[n.lane % 6], emissive: LANE_HEX[n.lane % 6], emissiveIntensity: 0.35 })
+    );
+    grp.add(disc);
+    if (n.sustain > 0) {
+      const len = n.sustain * 8.5;
+      const tail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.12, len),
+        new THREE.MeshBasicMaterial({ color: LANE_HEX[n.lane % 6], transparent: true, opacity: 0.65 })
+      );
+      tail.position.set(0, -0.02, -len / 2);
+      grp.add(tail);
+    }
+    grp.visible = false;
+    scene.add(grp);
+    return { grp, disc };
+  });
+
+  particles = [];
+}
+
+function spawnParticles(lane) {
+  const strings = PHASES[selectedPhase].strings;
+  const width = strings * 0.95;
+  const x = -width/2 + ((lane + 0.5) / strings) * width;
+  for (let i = 0; i < 10; i++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: LANE_HEX[lane % 6] }));
+    m.position.set(x, 0.2, 1.8);
+    scene.add(m);
+    const a = (Math.PI * 2 * i) / 10;
+    particles.push({ m, vx: Math.cos(a) * 4.5, vy: 2.5 + Math.random() * 3, vz: (Math.random() - 0.5) * 3, life: 0.42 });
+  }
+}
+
+function getSongTime() {
+  if (musicSource && audioCtx) return (audioCtx.currentTime - musicStart) + (state.offsetMs || 0) / 1000;
+  return simTime;
+}
+
+function showJudge(label, color) {
+  const el = document.getElementById("judge");
+  el.textContent = label; el.style.background = color; el.style.color = "#081018";
+  el.classList.add("show");
+  clearTimeout(showJudge._t);
+  showJudge._t = setTimeout(() => el.classList.remove("show"), 250);
+}
+
+function hitLane(lane) {
+  if (!running || document.getElementById("countdown").classList.contains("show")) return;
+  const t = getSongTime();
+  stringVib[lane] = 1;
+  laneFlash[lane] = 1;
+  const strings = PHASES[selectedPhase].strings;
+  handMesh.position.x = -strings * 0.95 / 2 + ((lane + 0.5) / strings) * strings * 0.95;
+
+  const btn = document.getElementById("hexBar").children[lane];
+  if (btn) { btn.classList.add("active"); setTimeout(() => btn.classList.remove("active"), 110); }
+
+  const { perfectMs, hitMs } = getWindowsMs();
+  let best = null, diffMs = Infinity;
+  for (const n of notes) {
+    if (n.hit || n.missed || n.lane !== lane) continue;
+    const d = Math.abs(n.time - t) * 1000;
+    if (d <= hitMs && d < diffMs) { diffMs = d; best = n; }
+  }
+
+  if (best) {
+    best.hit = true;
+    combo++; maxCombo = Math.max(maxCombo, combo);
+    const mult = Math.min(8, 1 + Math.floor(combo / 8));
+    spawnParticles(lane);
+    if (diffMs <= perfectMs) {
+      perfects++; playerPts += 150 * mult; hp = Math.min(100, hp + 2.5);
+      showJudge(`PERFECT x${mult}`, "#22e55f");
+    } else {
+      greats++; playerPts += 100 * mult; hp = Math.min(100, hp + 1);
+      showJudge(`GREAT x${mult}`, "#38bdf8");
+    }
+  } else {
+    misses++; combo = 0; hp = Math.max(0, hp - 7);
+    showJudge("MISS", "#ff4757");
+  }
+}
+
+function stopMusic() {
+  if (musicSource) { try { musicSource.stop(); } catch (_) {} musicSource.disconnect(); musicSource = null; }
+  analyser = null; freqData = null;
+}
+
+async function runCountdown() {
+  const el = document.getElementById("countdown");
+  el.classList.add("show");
+  for (const s of ["3", "2", "1", "GROOVE!"]) {
+    el.textContent = s;
+    await new Promise(r => setTimeout(r, 420));
+  }
+  el.classList.remove("show");
+}
+
+async function startGame(battleMode) {
+  isBattle = battleMode;
+  const phase = PHASES[selectedPhase];
+  playerPts = 0; rivalPts = 0; hp = 100; combo = 0; maxCombo = 0; perfects = 0; greats = 0; misses = 0; helpTimer = 0; simTime = 0;
+
+  stopMusic();
+  if (customBuffer && customNotes) {
+    duration = customDuration;
+    notes = customNotes.map(n => ({ ...n, hit: false, missed: false }));
+  } else {
+    duration = phase.duration;
+    notes = buildPhaseNotes(phase);
+  }
+
+  document.getElementById("hudTitle").textContent = `${phase.name} • ${phase.strings}C`;
+  document.getElementById("hudPName").textContent = state.name;
+  document.getElementById("bottomNav").style.display = "none";
+  switchTab("game-screen");
+
+  const bar = document.getElementById("hexBar");
+  const labels = LABELS[phase.strings];
+  bar.style.gridTemplateColumns = `repeat(${phase.strings}, 1fr)`;
+  bar.innerHTML = "";
+  for (let i = 0; i < phase.strings; i++) {
+    const b = document.createElement("button");
+    b.className = "hex-btn";
+    b.innerHTML = `<div class="hex-shape" style="background:${LANE_CSS[i]}"><span>${labels[i]}</span><small>${KEYS[i].toUpperCase()}</small></div>`;
+    b.addEventListener("pointerdown", e => { e.preventDefault(); hitLane(i); });
+    bar.appendChild(b);
+  }
+
+  await initScene(phase.strings);
+  await runCountdown();
+
+  if (customBuffer) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === "suspended") await audioCtx.resume();
+    musicSource = audioCtx.createBufferSource();
+    musicSource.buffer = customBuffer;
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 128;
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+    musicSource.connect(analyser); analyser.connect(audioCtx.destination);
+    musicSource.start(0);
+    musicStart = audioCtx.currentTime;
+  }
+
+  running = true;
+  let last = performance.now();
+  if (rafId) cancelAnimationFrame(rafId);
+
+  const loop = (now) => {
+    if (!running) return;
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (!musicSource) simTime += dt;
+    const t = getSongTime();
+
+    if (helpTimer > 0) {
+      helpTimer -= dt;
+      for (const n of notes) if (!n.hit && Math.abs(n.time - t) < 0.06) hitLane(n.lane);
+    }
+
+    const { hitMs } = getWindowsMs();
+    for (const n of notes) {
+      if (!n.hit && !n.missed && (t - n.time) * 1000 > hitMs + 40) {
+        n.missed = true; misses++; combo = 0; hp = Math.max(0, hp - 5);
+      }
+    }
+
+    const width = phase.strings * 0.95;
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i], obj = noteObjs[i];
+      const dtN = n.time - t;
+      if (n.hit || dtN > 2.6 || dtN < -0.6) { obj.grp.visible = false; continue; }
+      obj.grp.visible = true;
+      const x = -width/2 + ((n.lane + 0.5) / phase.strings) * width;
+      const z = 1.8 - (dtN / 2.6) * 20.5;
+      obj.grp.position.set(x, 0.22, z);
+      obj.disc.material.color.setHex(n.missed ? 0xff4757 : LANE_HEX[n.lane % 6]);
+    }
+
+    for (let i = 0; i < stringMeshes.length; i++) {
+      stringVib[i] = Math.max(0, stringVib[i] - dt * 5);
+      laneFlash[i] = Math.max(0, laneFlash[i] - dt * 4.5);
+      const baseX = -width/2 + ((i + 0.5) / phase.strings) * width;
+      stringMeshes[i].position.x = baseX + Math.sin(t * 65) * stringVib[i] * 0.06;
+      laneGlowMeshes[i].material.opacity = laneFlash[i] * 0.45;
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.m.position.x += p.vx * dt; p.m.position.y += p.vy * dt; p.m.position.z += p.vz * dt;
+      p.vy -= 12 * dt; p.life -= dt;
+      if (p.life <= 0) { scene.remove(p.m); particles.splice(i, 1); }
+    }
+
+    let bassEnergy = 0.5;
+    if (analyser && freqData) {
+      analyser.getByteFrequencyData(freqData);
+      let s = 0; for (let i = 0; i < 8; i++) s += freqData[i];
+      bassEnergy = s / (8 * 255);
+    }
+    const pulse = Math.sin(t * (phase.bpm / 60) * Math.PI * 2) > 0.65 || bassEnergy > 0.72;
+    stageLight.intensity = pulse ? 10.5 : 4.2;
+    Array.from(bar.children).forEach(b => b.classList.toggle("beat", pulse));
+
+    rivalPts += dt * (isBattle ? 210 : 110);
+    const mult = Math.min(8, 1 + Math.floor(combo / 8));
+    document.getElementById("hudCombo").textContent = `x${mult}`;
+    document.getElementById("hudPPts").textContent = Math.floor(playerPts);
+    document.getElementById("hudRPts").textContent = Math.floor(rivalPts);
+    document.getElementById("hpBar").style.width = `${hp}%`;
+    const ref = Math.max(1600, playerPts, rivalPts);
+    document.getElementById("rivalBar").style.width = `${Math.min(100, (rivalPts / ref) * 100)}%`;
+
+    renderer.render(scene, camera);
+
+    if (hp <= 0 && isBattle) { finishGame(true); return; }
+    if (t >= duration) { finishGame(false); return; }
+    rafId = requestAnimationFrame(loop);
+  };
+  rafId = requestAnimationFrame(loop);
+}
+
+async function finishGame(gameOver) {
+  running = false; stopMusic();
+  const phase = PHASES[selectedPhase];
+  const won = !gameOver && playerPts >= rivalPts;
+  const coins = won ? 140 : 40, stars = won ? 15 : 5;
+  state.coins += coins; state.stars += stars;
+  if (won) { state.wins++; state.discs++; }
+  addXP(won ? 95 : 35);
+  const pts = Math.floor(playerPts);
+  if (pts > (state.best[phase.id] || 0)) state.best[phase.id] = pts;
+  await savePlayer();
+
+  document.getElementById("endTitle").textContent = gameOver ? "GAME OVER" : (won ? "VITÓRIA!" : "FIM DA MÚSICA");
+  document.getElementById("endSub").textContent = `${phase.name} • ${phase.strings} Cordas`;
+  document.getElementById("endStats").innerHTML = `Pontos: <strong>${pts}</strong> • Combo Máx: <strong>${maxCombo}</strong><br>Perfect: <strong>${perfects}</strong> • Great: <strong>${greats}</strong> • Miss: <strong>${misses}</strong><br><strong style="color:var(--gold)">+$${coins} • +★${stars}</strong>`;
+  document.getElementById("reviveBtn").style.display = gameOver ? "inline-block" : "none";
+  document.getElementById("endModal").classList.add("active");
+}
+
+function switchTab(id) {
+  document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+  document.getElementById(id).classList.add("active");
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+}
+document.getElementById("bottomNav").addEventListener("click", e => { const b = e.target.closest(".nav-btn"); if (b) switchTab(b.dataset.tab); });
+document.getElementById("openProfile").onclick = () => switchTab("tab-profile");
+document.getElementById("saveNameBtn").onclick = () => { const v = document.getElementById("nameInput").value.trim(); if (v) { state.name = v; savePlayer(); } };
+document.getElementById("colorBtn").onclick = () => { state.colorIdx = (state.colorIdx + 1) % COLORS.length; savePlayer(); };
+document.getElementById("offsetSlider").oninput = e => { state.offsetMs = Number(e.target.value); savePlayer(); };
+document.getElementById("audioInput").addEventListener("change", async e => {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  const AC = window.AudioContext || window.webkitAudioContext; audioCtx = audioCtx || new AC();
+  const ab = await f.arrayBuffer();
+  customBuffer = await audioCtx.decodeAudioData(ab.slice(0));
+  customDuration = customBuffer.duration;
+  customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
+  document.getElementById("audioStatus").textContent = `${f.name} • ${customNotes.length} graves detectados`;
+  try { await dbPut("tracks", { id: "last", name: f.name, blob: new Blob([ab], { type: f.type || "audio/mpeg" }) }); } catch (_) {}
+});
+document.getElementById("playStageBtn").onclick = () => startGame(false);
+document.getElementById("startBattleBtn").onclick = () => startGame(true);
+document.getElementById("exitBtn").onclick = () => { running = false; stopMusic(); if (rafId) cancelAnimationFrame(rafId); document.getElementById("bottomNav").style.display = "grid"; switchTab("tab-bass"); };
+document.getElementById("closeEndBtn").onclick = () => { document.getElementById("endModal").classList.remove("active"); document.getElementById("bottomNav").style.display = "grid"; switchTab("tab-bass"); };
+document.getElementById("reviveBtn").onclick = async () => {
+  if (state.coins < 80) return;
+  state.coins -= 80; hp = 60; await savePlayer();
+  document.getElementById("endModal").classList.remove("active");
+  startGame(isBattle);
+};
+document.getElementById("pedalBtn").onclick = () => { if (state.pedals > 0) { state.pedals--; hp = Math.min(100, hp + 35); savePlayer(); } };
+document.getElementById("helpBtn").onclick = () => { if (state.helps > 0) { state.helps--; helpTimer = 5; savePlayer(); } };
+window.addEventListener("keydown", e => {
+  if (!running || e.repeat) return;
+  const i = KEYS.indexOf(e.key.toLowerCase());
+  if (i !== -1 && i < PHASES[selectedPhase].strings) hitLane(i);
+});
+loadPlayer();
+</script>
+</body>
+</html>
+
+ 
