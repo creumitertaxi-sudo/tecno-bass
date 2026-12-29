@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="theme-color" content="#08101c" />
+<link rel="manifest" href="./manifest.webmanifest" />
 <title>Groove Brasil 3D PWA</title>
 <style>
   :root {
@@ -281,67 +282,12 @@
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
 import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js";
 
-// ========== MANIFEST + SERVICE WORKER EMBUTIDOS ==========
-(() => {
-  const svgIcon = encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-      <rect width="128" height="128" rx="24" fill="#08101c"/>
-      <circle cx="64" cy="64" r="46" fill="#22e55f"/>
-      <text x="64" y="80" text-anchor="middle" font-size="52" font-family="sans-serif" font-weight="bold" fill="#08101c">3D</text>
-    </svg>`
-  );
-  const manifest = {
-    name: "Groove Brasil 3D PWA",
-    short_name: "Groove3D",
-    start_url: "./",
-    scope: "./",
-    display: "standalone",
-    orientation: "portrait",
-    background_color: "#08101c",
-    theme_color: "#08101c",
-    icons: [
-      { src: "data:image/svg+xml," + svgIcon, sizes: "128x128", type: "image/svg+xml", purpose: "any maskable" }
-    ]
-  };
-  const mLink = document.createElement("link");
-  mLink.rel = "manifest";
-  mLink.href = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" }));
-  document.head.appendChild(mLink);
+if ((location.protocol === "http:" || location.protocol === "https:") && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+  });
+}
 
-  const isHttp = location.protocol === "http:" || location.protocol === "https:";
-  if (isHttp && "serviceWorker" in navigator) {
-    const swCode = `
-      const CACHE_NAME = "groove-brasil-3d-all-in-one-v1";
-      self.addEventListener("install", (event) => {
-        event.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(["./"])));
-        self.skipWaiting();
-      });
-      self.addEventListener("activate", (event) => {
-        event.waitUntil(
-          caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
-        );
-        self.clients.claim();
-      });
-      self.addEventListener("fetch", (event) => {
-        if (event.request.method !== "GET") return;
-        event.respondWith(
-          caches.match(event.request).then((cached) => cached || fetch(event.request).then((res) => {
-            if (res && res.status === 200 && event.request.url.startsWith(self.location.origin)) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
-            }
-            return res;
-          }).catch(() => caches.match("./")))
-        );
-      });
-    `;
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register(URL.createObjectURL(new Blob([swCode], { type: "application/javascript" }))).catch(() => {});
-    });
-  }
-})();
-
-// ========== DADOS, GLB OPCIONAIS E INDEXEDDB v2 ==========
 const BASS_MODELS = [
   { id: "jazz4", name: "Jazz 4C",    strings: 4, price: 0,   glb: "./assets/models/bass_4.glb" },
   { id: "prec4", name: "Precision",  strings: 4, price: 180, glb: "./assets/models/bass_4.glb" },
@@ -600,7 +546,6 @@ function buildPhaseNotes(phase) {
   return out;
 }
 
-// ========== SYNTH DE BAIXO AO TOCAR ==========
 function playBassPluck(lane, strings, isHit = true) {
   try {
     const ctx = getAudioContext();
@@ -637,7 +582,6 @@ function playBassPluck(lane, strings, isHit = true) {
   } catch (_) {}
 }
 
-// ========== THREE.JS + RESIZE ==========
 const gltfLoader = new GLTFLoader();
 let scene, camera, renderer, stageLight, bassRig, handMesh, stringMeshes = [], laneGlowMeshes = [], noteObjs = [], particles = [];
 let sceneGeneration = 0;
