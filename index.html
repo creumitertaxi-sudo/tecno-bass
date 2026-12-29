@@ -25,6 +25,13 @@
     color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     overflow: hidden;
   }
+  .err-banner {
+    position: fixed; top: 54px; left: 8px; right: 8px; z-index: 60;
+    background: rgba(127, 29, 29, 0.96); border: 1px solid #f87171; color: #fff;
+    border-radius: 10px; padding: 8px 10px; font-size: 0.75rem; display: none;
+    align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .err-banner.show { display: flex; }
 
   .topbar {
     position: fixed; top: 0; left: 0; right: 0; height: 54px; z-index: 30;
@@ -180,6 +187,11 @@
   </div>
 </div>
 
+<div class="err-banner" id="errBanner">
+  <span id="errText"></span>
+  <button class="btn btn-dark" id="resetSwBtn" style="padding:4px 8px;font-size:0.7rem;">Limpar Cache</button>
+</div>
+
 <div id="tab-bass" class="screen active">
   <div class="card">
     <div class="card-title"><span>Galeria de Baixos (4, 5 e 6 Cordas)</span><span id="equippedLabel">Jazz 4 Cordas</span></div>
@@ -279,8 +291,29 @@
 </nav>
 
 <script type="module">
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
-import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js";
+const errBanner = document.getElementById("errBanner");
+const errText = document.getElementById("errText");
+function showError(msg) {
+  errText.textContent = msg;
+  errBanner.classList.add("show");
+}
+
+document.getElementById("resetSwBtn").onclick = async () => {
+  try {
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    }
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+  } catch (_) {}
+  location.reload();
+};
+
+window.addEventListener("error", (e) => showError(e.message || "Erro de script"));
+window.addEventListener("unhandledrejection", (e) => showError(e.reason?.message || String(e.reason || "Erro assíncrono")));
 
 if ((location.protocol === "http:" || location.protocol === "https:") && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -297,8 +330,10 @@ const BASS_MODELS = [
   { id: "crim6", name: "Crimson 6C", strings: 6, price: 900, glb: "./assets/models/bass_6.glb" }
 ];
 const COLORS = [
-  { name: "Azul", hex: 0x2998ff }, { name: "Vermelho", hex: 0xff3b5c },
-  { name: "Verde", hex: 0x22e55f }, { name: "Ouro", hex: 0xffd426 }
+  { name: "Azul", hex: 0x2998ff, css: "#2998ff" },
+  { name: "Vermelho", hex: 0xff3b5c, css: "#ff3b5c" },
+  { name: "Verde", hex: 0x22e55f, css: "#22e55f" },
+  { name: "Ouro", hex: 0xffd426, css: "#ffd426" }
 ];
 const LANE_HEX = [0xff3b5c, 0x22e55f, 0x2998ff, 0xffd426, 0xa855f7, 0x00f5d4];
 const LANE_CSS = ["#ff3b5c", "#22e55f", "#2998ff", "#ffd426", "#a855f7", "#00f5d4"];
@@ -316,6 +351,7 @@ const PHASES = [
 const DB_NAME = "GrooveBrasil3D_v2";
 function openDB() {
   return new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) return reject(new Error("IndexedDB indisponível"));
     const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
@@ -385,44 +421,83 @@ let audioCtx = null, analyser = null, freqData = null, musicSource = null, music
 
 function getAudioContext() {
   const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
   if (!audioCtx) audioCtx = new AC();
   if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
   return audioCtx;
 }
 
-async function restoreLastTrack() {
-  try {
-    const savedTrack = await dbGet("tracks", "last");
-    if (!savedTrack || !savedTrack.blob) return;
-    const ctx = getAudioContext();
-    const ab = await savedTrack.blob.arrayBuffer();
-    customBuffer = await ctx.decodeAudioData(ab.slice(0));
-    customDuration = customBuffer.duration;
-    customTrackName = savedTrack.name || "Faixa salva";
-    customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
-    document.getElementById("audioStatus").textContent =
-      `Restaurado: ${customTrackName} • ${customNotes.length} graves detetados`;
-  } catch (_) {
-    document.getElementById("audioStatus").textContent = "Ritmo da fase ativo.";
+async function detectBassNotes(audioBuffer, strings) {
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!OAC) return buildPhaseNotes(PHASES[selectedPhase]);
+  const offline = new OAC(1, audioBuffer.length, audioBuffer.sampleRate);
+  const src = offline.createBufferSource();
+  src.buffer = audioBuffer;
+  const lp = offline.createBiquadFilter();
+  lp.type = "lowpass"; lp.frequency.value = 165;
+  src.connect(lp); lp.connect(offline.destination);
+  src.start(0);
+  const rendered = await offline.startRendering();
+  const ch = rendered.getChannelData(0);
+  const hop = Math.floor(rendered.sampleRate * 0.04);
+  const env = [];
+  for (let i = 0; i < ch.length; i += hop) {
+    let s = 0; const end = Math.min(ch.length, i + hop);
+    for (let j = i; j < end; j++) s += ch[j] * ch[j];
+    env.push(Math.sqrt(s / Math.max(1, end - i)));
   }
+  const maxE = Math.max(0.0001, ...env);
+  const norm = env.map(v => v / maxE);
+  const out = []; let lastT = 1.4;
+  for (let i = 2; i < norm.length - 2; i++) {
+    const t = i * 0.04;
+    if (t < 1.6 || t > audioBuffer.duration - 1.0) continue;
+    const avg = (norm[i-2]+norm[i-1]+norm[i]+norm[i+1]+norm[i+2]) / 5;
+    if (norm[i] >= norm[i-1] && norm[i] >= norm[i+1] && norm[i] > 0.35 && norm[i] > avg * 1.14 && (t - lastT) >= 0.22) {
+      const sustain = norm[i] > 0.8 ? 0.55 : 0;
+      out.push({ time: t, lane: Math.min(strings - 1, Math.floor(norm[i] * strings)), sustain, hit: false, missed: false });
+      lastT = t;
+    }
+  }
+  return out;
 }
 
-async function loadPlayer() {
-  migrateLegacyState();
+function buildPhaseNotes(phase) {
+  const step = 60 / phase.bpm, out = [];
+  let t = 1.6, i = 0;
+  while (t < phase.duration - 1.2) {
+    const sustain = i % 7 === 0 ? step * 1.2 : 0;
+    out.push({ time: t, lane: (i * 2 + Math.floor(Math.abs(Math.sin(i)) * phase.strings)) % phase.strings, sustain, hit: false, missed: false });
+    t += step; i++;
+  }
+  return out;
+}
+
+function playBassPluck(lane, strings, isHit = true) {
   try {
-    const saved = await dbGet("player", "main");
-    if (saved) state = { ...state, ...saved, upgrades: { ...state.upgrades, ...(saved.upgrades || {}) } };
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const baseFreqs = strings === 6 ? [31.0, 41.2, 55.0, 73.4, 98.0, 130.8]
+      : strings === 5 ? [31.0, 41.2, 55.0, 73.4, 98.0]
+      : [41.2, 55.0, 73.4, 98.0];
+    const freq = baseFreqs[lane] || 55.0;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.985, now + 0.24);
+    filter.type = "lowpass"; filter.Q.value = 3.2;
+    filter.frequency.setValueAtTime(isHit ? 540 : 280, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+    const peak = isHit ? 0.16 : 0.07;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+    osc.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 0.3);
   } catch (_) {}
-  document.getElementById("nameInput").value = state.name;
-  document.getElementById("offsetSlider").value = state.offsetMs || 0;
-  renderUI();
-  await restoreLastTrack();
-}
-
-async function savePlayer() {
-  localStorage.setItem("groove_3d_bass_ls", JSON.stringify(state));
-  try { await dbPut("player", state); } catch (_) {}
-  renderUI();
 }
 
 function getWindowsMs() {
@@ -430,7 +505,6 @@ function getWindowsMs() {
   const hitMs = Math.min(285, 165 + (state.upgrades.ease - 1) * 12);
   return { perfectMs, hitMs };
 }
-
 function addXP(v) {
   state.xp += v;
   while (state.xp >= 100 + state.level * 50) { state.xp -= 100 + state.level * 50; state.level++; }
@@ -490,9 +564,10 @@ function renderUI() {
     d.onclick = async () => {
       selectedPhase = p.id;
       if (customBuffer) {
-        customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
-        document.getElementById("audioStatus").textContent =
-          `${customTrackName} • ${customNotes.length} graves detetados (${p.strings}c)`;
+        try {
+          customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
+          document.getElementById("audioStatus").textContent = `${customTrackName} • ${customNotes.length} graves detetados (${p.strings}c)`;
+        } catch (_) {}
       }
       renderUI();
     };
@@ -502,130 +577,82 @@ function renderUI() {
   document.getElementById("profileBox").innerHTML = `Jogador: <strong>${state.name}</strong><br>Nível: <strong>${state.level}</strong> • XP: <strong>${state.xp}</strong><br>Moedas: <strong>$${state.coins}</strong> • Vitórias: <strong>${state.wins}</strong> • Discos: <strong>${state.discs}</strong>`;
 }
 
-async function detectBassNotes(audioBuffer, strings) {
-  const offline = new OfflineAudioContext(1, audioBuffer.length, audioBuffer.sampleRate);
-  const src = offline.createBufferSource();
-  src.buffer = audioBuffer;
-  const lp = offline.createBiquadFilter();
-  lp.type = "lowpass"; lp.frequency.value = 165;
-  src.connect(lp); lp.connect(offline.destination);
-  src.start(0);
-  const rendered = await offline.startRendering();
-  const ch = rendered.getChannelData(0);
-  const hop = Math.floor(rendered.sampleRate * 0.04);
-  const env = [];
-  for (let i = 0; i < ch.length; i += hop) {
-    let s = 0; const end = Math.min(ch.length, i + hop);
-    for (let j = i; j < end; j++) s += ch[j] * ch[j];
-    env.push(Math.sqrt(s / Math.max(1, end - i)));
-  }
-  const maxE = Math.max(0.0001, ...env);
-  const norm = env.map(v => v / maxE);
-  const notes = []; let lastT = 1.4;
-  for (let i = 2; i < norm.length - 2; i++) {
-    const t = i * 0.04;
-    if (t < 1.6 || t > audioBuffer.duration - 1.0) continue;
-    const avg = (norm[i-2]+norm[i-1]+norm[i]+norm[i+1]+norm[i+2]) / 5;
-    if (norm[i] >= norm[i-1] && norm[i] >= norm[i+1] && norm[i] > 0.35 && norm[i] > avg * 1.14 && (t - lastT) >= 0.22) {
-      const sustain = norm[i] > 0.8 ? 0.55 : 0;
-      notes.push({ time: t, lane: Math.min(strings - 1, Math.floor(norm[i] * strings)), sustain, hit: false, missed: false });
-      lastT = t;
-    }
-  }
-  return notes;
+async function savePlayer() {
+  try { localStorage.setItem("groove_3d_bass_ls", JSON.stringify(state)); } catch (_) {}
+  try { await dbPut("player", state); } catch (_) {}
+  renderUI();
 }
 
-function buildPhaseNotes(phase) {
-  const step = 60 / phase.bpm, out = [];
-  let t = 1.6, i = 0;
-  while (t < phase.duration - 1.2) {
-    const sustain = i % 7 === 0 ? step * 1.2 : 0;
-    out.push({ time: t, lane: (i * 2 + Math.floor(Math.abs(Math.sin(i)) * phase.strings)) % phase.strings, sustain, hit: false, missed: false });
-    t += step; i++;
-  }
-  return out;
-}
-
-function playBassPluck(lane, strings, isHit = true) {
+async function restoreLastTrack() {
   try {
+    const savedTrack = await dbGet("tracks", "last");
+    if (!savedTrack || !savedTrack.blob) return;
     const ctx = getAudioContext();
-    const now = ctx.currentTime;
-    const baseFreqs = strings === 6 ? [31.0, 41.2, 55.0, 73.4, 98.0, 130.8]
-      : strings === 5 ? [31.0, 41.2, 55.0, 73.4, 98.0]
-      : [41.2, 55.0, 73.4, 98.0];
-    const freq = baseFreqs[lane] || 55.0;
-
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.985, now + 0.24);
-
-    filter.type = "lowpass";
-    filter.Q.value = 3.2;
-    filter.frequency.setValueAtTime(isHit ? 540 : 280, now);
-    filter.frequency.exponentialRampToValueAtTime(95, now + 0.24);
-
-    const peak = isHit ? 0.16 : 0.07;
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(peak, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.3);
+    if (!ctx) return;
+    const ab = await savedTrack.blob.arrayBuffer();
+    customBuffer = await ctx.decodeAudioData(ab.slice(0));
+    customDuration = customBuffer.duration;
+    customTrackName = savedTrack.name || "Faixa salva";
+    customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
+    document.getElementById("audioStatus").textContent = `Restaurado: ${customTrackName} • ${customNotes.length} graves detetados`;
   } catch (_) {}
 }
 
-const gltfLoader = new GLTFLoader();
+// Motor 3D com fallback automático para Canvas 2D se o CDN falhar
+let THREE_MOD = null, GLTF_MOD = null;
+try {
+  THREE_MOD = await import("https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js");
+  const gltf = await import("https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js");
+  GLTF_MOD = gltf.GLTFLoader;
+} catch (_) {
+  showError("CDN Three.js indisponível: modo visual 2D/3D alternativo ativado.");
+}
+
 let scene, camera, renderer, stageLight, bassRig, handMesh, stringMeshes = [], laneGlowMeshes = [], noteObjs = [], particles = [];
-let sceneGeneration = 0;
+let canvas2d = null, ctx2d = null, useCanvasFallback = false, sceneGeneration = 0;
 let running = false, rafId = null, notes = [], duration = 46, isBattle = false;
 let playerPts = 0, rivalPts = 0, hp = 100, combo = 0, maxCombo = 0, perfects = 0, greats = 0, misses = 0, helpTimer = 0;
-let simTime = 0, stringVib = [], laneFlash = [];
+let simTime = 0, stringVib = [], laneFlash = [], pulseActive = false;
 
-function resizeThreeRenderer() {
+function resizeStage() {
   const host = document.getElementById("threeHost");
-  if (!renderer || !camera || !host) return;
+  if (!host) return;
   const w = Math.max(1, host.clientWidth || 360);
   const h = Math.max(1, host.clientHeight || 420);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(w, h, false);
+  if (useCanvasFallback && canvas2d) {
+    canvas2d.width = w; canvas2d.height = h;
+    return;
+  }
+  if (renderer && camera) {
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h, false);
+  }
 }
-
-const resizeObserver = new ResizeObserver(() => resizeThreeRenderer());
-window.addEventListener("resize", resizeThreeRenderer);
-
-function createProceduralBass(strings, colorHex) {
-  const group = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(1.7, 0.28, 2.5),
-    new THREE.MeshStandardMaterial({ color: colorHex, metalness: 0.45, roughness: 0.35 })
-  );
-  body.position.set(0, 0.2, 5.2);
-  group.add(body);
-  const neck = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.16, 4.8),
-    new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.7 })
-  );
-  neck.position.set(0, 0.32, 2.2);
-  group.add(neck);
-  return group;
-}
+const resizeObserver = new ResizeObserver(resizeStage);
+window.addEventListener("resize", resizeStage);
 
 async function initScene(strings) {
   const host = document.getElementById("threeHost");
   resizeObserver.disconnect();
   host.innerHTML = "";
   const gen = ++sceneGeneration;
+  stringVib = Array(strings).fill(0);
+  laneFlash = Array(strings).fill(0);
+  particles = [];
 
+  if (!THREE_MOD) {
+    useCanvasFallback = true;
+    canvas2d = document.createElement("canvas");
+    ctx2d = canvas2d.getContext("2d");
+    host.appendChild(canvas2d);
+    resizeStage();
+    resizeObserver.observe(host);
+    return;
+  }
+
+  useCanvasFallback = false;
+  const THREE = THREE_MOD;
   const w = Math.max(1, host.clientWidth || 360);
   const h = Math.max(1, host.clientHeight || 420);
 
@@ -647,106 +674,58 @@ async function initScene(strings) {
   scene.add(stageLight);
 
   const width = strings * 0.95, length = 23;
-  const board = new THREE.Mesh(
-    new THREE.BoxGeometry(width, 0.26, length),
-    new THREE.MeshStandardMaterial({ color: 0x191412, roughness: 0.78 })
-  );
+  const board = new THREE.Mesh(new THREE.BoxGeometry(width, 0.26, length), new THREE.MeshStandardMaterial({ color: 0x191412, roughness: 0.78 }));
   board.position.set(0, -0.13, -length / 2 + 2.8);
   scene.add(board);
 
-  const railMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
-  [-width/2, width/2].forEach(x => {
-    const r = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, length), railMat);
-    r.position.set(x, 0, -length/2 + 2.8);
-    scene.add(r);
-  });
-
-  const fretMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.85, roughness: 0.25 });
-  for (let z = -19; z <= 2; z += 2.3) {
-    const f = new THREE.Mesh(new THREE.BoxGeometry(width, 0.05, 0.12), fretMat);
-    f.position.set(0, 0.02, z);
-    scene.add(f);
-  }
-
-  stringMeshes = []; laneGlowMeshes = []; stringVib = []; laneFlash = [];
+  stringMeshes = []; laneGlowMeshes = [];
   for (let i = 0; i < strings; i++) {
     const x = -width/2 + ((i + 0.5) / strings) * width;
     const str = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, length, 8), new THREE.MeshBasicMaterial({ color: LANE_HEX[i % 6] }));
     str.rotation.x = Math.PI / 2; str.position.set(x, 0.14, -length/2 + 2.8);
     scene.add(str); stringMeshes.push(str);
 
-    const glow = new THREE.Mesh(
-      new THREE.PlaneGeometry(width / strings * 0.88, length),
-      new THREE.MeshBasicMaterial({ color: LANE_HEX[i % 6], transparent: true, opacity: 0, side: THREE.DoubleSide })
-    );
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(width / strings * 0.88, length), new THREE.MeshBasicMaterial({ color: LANE_HEX[i % 6], transparent: true, opacity: 0, side: THREE.DoubleSide }));
     glow.rotation.x = -Math.PI / 2; glow.position.set(x, 0.02, -length/2 + 2.8);
     scene.add(glow); laneGlowMeshes.push(glow);
-
-    stringVib.push(0); laneFlash.push(0);
   }
-
-  const hitLine = new THREE.Mesh(new THREE.BoxGeometry(width, 0.08, 0.35), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-  hitLine.position.set(0, 0.16, 1.8);
-  scene.add(hitLine);
 
   handMesh = new THREE.Mesh(new THREE.SphereGeometry(0.35, 14, 14), new THREE.MeshStandardMaterial({ color: 0xffd426, emissive: 0x664400 }));
   handMesh.position.set(0, 0.9, 2.3);
   scene.add(handMesh);
 
-  const eq = BASS_MODELS.find(b => b.id === state.equippedBass) || BASS_MODELS[0];
-  bassRig = createProceduralBass(strings, COLORS[state.colorIdx].hex);
+  bassRig = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.28, 2.5), new THREE.MeshStandardMaterial({ color: COLORS[state.colorIdx].hex, metalness: 0.45, roughness: 0.35 }));
+  body.position.set(0, 0.2, 5.2);
+  bassRig.add(body);
   scene.add(bassRig);
-  gltfLoader.load(eq.glb, (gltf) => {
-    if (gen !== sceneGeneration || !scene) return;
-    if (bassRig) scene.remove(bassRig);
-    bassRig = gltf.scene;
-    bassRig.scale.set(0.65, 0.65, 0.65);
-    bassRig.position.set(0, 0.2, 5.2);
-    scene.add(bassRig);
-  }, undefined, () => {});
+
+  if (GLTF_MOD) {
+    const eq = BASS_MODELS.find(b => b.id === state.equippedBass) || BASS_MODELS[0];
+    new GLTF_MOD().load(eq.glb, (gltf) => {
+      if (gen !== sceneGeneration || !scene) return;
+      if (bassRig) scene.remove(bassRig);
+      bassRig = gltf.scene;
+      bassRig.scale.set(0.65, 0.65, 0.65);
+      bassRig.position.set(0, 0.2, 5.2);
+      scene.add(bassRig);
+    }, undefined, () => {});
+  }
 
   noteObjs = notes.map(n => {
     const grp = new THREE.Group();
-    const disc = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.36, 0.36, 0.22, 18),
-      new THREE.MeshStandardMaterial({ color: LANE_HEX[n.lane % 6], emissive: LANE_HEX[n.lane % 6], emissiveIntensity: 0.35 })
-    );
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.22, 18), new THREE.MeshStandardMaterial({ color: LANE_HEX[n.lane % 6], emissive: LANE_HEX[n.lane % 6], emissiveIntensity: 0.35 }));
     grp.add(disc);
-    if (n.sustain > 0) {
-      const len = n.sustain * 8.5;
-      const tail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.12, len),
-        new THREE.MeshBasicMaterial({ color: LANE_HEX[n.lane % 6], transparent: true, opacity: 0.65 })
-      );
-      tail.position.set(0, -0.02, -len / 2);
-      grp.add(tail);
-    }
     grp.visible = false;
     scene.add(grp);
     return { grp, disc };
   });
-
-  particles = [];
-}
-
-function spawnParticles(lane) {
-  const strings = PHASES[selectedPhase].strings;
-  const width = strings * 0.95;
-  const x = -width/2 + ((lane + 0.5) / strings) * width;
-  for (let i = 0; i < 10; i++) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: LANE_HEX[lane % 6] }));
-    m.position.set(x, 0.2, 1.8);
-    scene.add(m);
-    const a = (Math.PI * 2 * i) / 10;
-    particles.push({ m, vx: Math.cos(a) * 4.5, vy: 2.5 + Math.random() * 3, vz: (Math.random() - 0.5) * 3, life: 0.42 });
-  }
 }
 
 function getSongTime() {
   if (musicSource && audioCtx) return (audioCtx.currentTime - musicStart) + (state.offsetMs || 0) / 1000;
   return simTime;
 }
-
 function showJudge(label, color) {
   const el = document.getElementById("judge");
   el.textContent = label; el.style.background = color; el.style.color = "#081018";
@@ -758,10 +737,9 @@ function showJudge(label, color) {
 function hitLane(lane) {
   if (!running || document.getElementById("countdown").classList.contains("show")) return;
   const t = getSongTime();
-  stringVib[lane] = 1;
-  laneFlash[lane] = 1;
+  stringVib[lane] = 1; laneFlash[lane] = 1;
   const strings = PHASES[selectedPhase].strings;
-  handMesh.position.x = -strings * 0.95 / 2 + ((lane + 0.5) / strings) * strings * 0.95;
+  if (handMesh) handMesh.position.x = -strings * 0.95 / 2 + ((lane + 0.5) / strings) * strings * 0.95;
 
   const btn = document.getElementById("hexBar").children[lane];
   if (btn) { btn.classList.add("active"); setTimeout(() => btn.classList.remove("active"), 110); }
@@ -773,24 +751,16 @@ function hitLane(lane) {
     const d = Math.abs(n.time - t) * 1000;
     if (d <= hitMs && d < diffMs) { diffMs = d; best = n; }
   }
-
   if (best) {
     best.hit = true;
     playBassPluck(lane, strings, true);
     combo++; maxCombo = Math.max(maxCombo, combo);
     const mult = Math.min(8, 1 + Math.floor(combo / 8));
-    spawnParticles(lane);
-    if (diffMs <= perfectMs) {
-      perfects++; playerPts += 150 * mult; hp = Math.min(100, hp + 2.5);
-      showJudge(`PERFECT x${mult}`, "#22e55f");
-    } else {
-      greats++; playerPts += 100 * mult; hp = Math.min(100, hp + 1);
-      showJudge(`GREAT x${mult}`, "#38bdf8");
-    }
+    if (diffMs <= perfectMs) { perfects++; playerPts += 150 * mult; hp = Math.min(100, hp + 2.5); showJudge(`PERFECT x${mult}`, "#22e55f"); }
+    else { greats++; playerPts += 100 * mult; hp = Math.min(100, hp + 1); showJudge(`GREAT x${mult}`, "#38bdf8"); }
   } else {
     playBassPluck(lane, strings, false);
-    misses++; combo = 0; hp = Math.max(0, hp - 7);
-    showJudge("MISS", "#ff4757");
+    misses++; combo = 0; hp = Math.max(0, hp - 7); showJudge("MISS", "#ff4757");
   }
 }
 
@@ -804,24 +774,45 @@ async function runCountdown() {
   el.classList.add("show");
   for (const s of ["3", "2", "1", "GROOVE!"]) {
     el.textContent = s;
-    await new Promise((r) => setTimeout(r, 420));
+    await new Promise(r => setTimeout(r, 380));
   }
   el.classList.remove("show");
+}
+
+function drawCanvasFallback(t, strings) {
+  if (!ctx2d || !canvas2d) return;
+  const w = canvas2d.width, h = canvas2d.height;
+  ctx2d.clearRect(0, 0, w, h);
+  ctx2d.fillStyle = pulseActive ? "rgba(41,152,255,0.14)" : "rgba(8,16,28,0.45)";
+  ctx2d.fillRect(0, 0, w, h);
+  const laneW = w / strings;
+  for (let i = 0; i < strings; i++) {
+    ctx2d.strokeStyle = LANE_CSS[i % 6];
+    ctx2d.globalAlpha = 0.35 + laneFlash[i] * 0.5;
+    ctx2d.lineWidth = 3;
+    ctx2d.beginPath(); ctx2d.moveTo(i * laneW + laneW / 2, 0); ctx2d.lineTo(i * laneW + laneW / 2, h); ctx2d.stroke();
+  }
+  ctx2d.globalAlpha = 1;
+  const hitY = h - 36;
+  ctx2d.fillStyle = "#ffffff";
+  ctx2d.fillRect(0, hitY, w, 4);
+  for (const n of notes) {
+    const dtN = n.time - t;
+    if (n.hit || dtN > 2.2 || dtN < -0.4) continue;
+    const y = hitY - (dtN / 2.2) * (hitY - 24);
+    const x = n.lane * laneW + laneW / 2;
+    ctx2d.fillStyle = n.missed ? "#ff4757" : LANE_CSS[n.lane % 6];
+    ctx2d.beginPath(); ctx2d.arc(x, y, 16, 0, Math.PI * 2); ctx2d.fill();
+  }
 }
 
 async function startGame(battleMode) {
   isBattle = battleMode;
   const phase = PHASES[selectedPhase];
   playerPts = 0; rivalPts = 0; hp = 100; combo = 0; maxCombo = 0; perfects = 0; greats = 0; misses = 0; helpTimer = 0; simTime = 0;
-
   stopMusic();
-  if (customBuffer && customNotes) {
-    duration = customDuration;
-    notes = customNotes.map((n) => ({ ...n, hit: false, missed: false }));
-  } else {
-    duration = phase.duration;
-    notes = buildPhaseNotes(phase);
-  }
+  notes = (customBuffer && customNotes) ? customNotes.map(n => ({ ...n, hit: false, missed: false })) : buildPhaseNotes(phase);
+  duration = (customBuffer && customNotes) ? customDuration : phase.duration;
 
   document.getElementById("hudTitle").textContent = `${phase.name} • ${phase.strings}C`;
   document.getElementById("hudPName").textContent = state.name;
@@ -845,14 +836,14 @@ async function startGame(battleMode) {
 
   if (customBuffer) {
     const ctx = getAudioContext();
-    if (ctx.state === "suspended") await ctx.resume();
-    musicSource = ctx.createBufferSource();
-    musicSource.buffer = customBuffer;
-    analyser = ctx.createAnalyser(); analyser.fftSize = 128;
-    freqData = new Uint8Array(analyser.frequencyBinCount);
-    musicSource.connect(analyser); analyser.connect(ctx.destination);
-    musicSource.start(0);
-    musicStart = ctx.currentTime;
+    if (ctx) {
+      musicSource = ctx.createBufferSource();
+      musicSource.buffer = customBuffer;
+      analyser = ctx.createAnalyser(); analyser.fftSize = 128;
+      freqData = new Uint8Array(analyser.frequencyBinCount);
+      musicSource.connect(analyser); analyser.connect(ctx.destination);
+      musicSource.start(0); musicStart = ctx.currentTime;
+    }
   }
 
   running = true;
@@ -865,54 +856,39 @@ async function startGame(battleMode) {
     if (!musicSource) simTime += dt;
     const t = getSongTime();
 
-    if (helpTimer > 0) {
-      helpTimer -= dt;
-      for (const n of notes) if (!n.hit && Math.abs(n.time - t) < 0.06) hitLane(n.lane);
-    }
-
+    if (helpTimer > 0) { helpTimer -= dt; for (const n of notes) if (!n.hit && Math.abs(n.time - t) < 0.06) hitLane(n.lane); }
     const { hitMs } = getWindowsMs();
     for (const n of notes) {
-      if (!n.hit && !n.missed && (t - n.time) * 1000 > hitMs + 40) {
-        n.missed = true; misses++; combo = 0; hp = Math.max(0, hp - 5);
-      }
+      if (!n.hit && !n.missed && (t - n.time) * 1000 > hitMs + 40) { n.missed = true; misses++; combo = 0; hp = Math.max(0, hp - 5); }
     }
 
-    const width = phase.strings * 0.95;
-    for (let i = 0; i < notes.length; i++) {
-      const n = notes[i], obj = noteObjs[i];
-      const dtN = n.time - t;
-      if (n.hit || dtN > 2.6 || dtN < -0.6) { obj.grp.visible = false; continue; }
-      obj.grp.visible = true;
-      const x = -width/2 + ((n.lane + 0.5) / phase.strings) * width;
-      const z = 1.8 - (dtN / 2.6) * 20.5;
-      obj.grp.position.set(x, 0.22, z);
-      obj.disc.material.color.setHex(n.missed ? 0xff4757 : LANE_HEX[n.lane % 6]);
-    }
-
-    for (let i = 0; i < stringMeshes.length; i++) {
+    for (let i = 0; i < phase.strings; i++) {
       stringVib[i] = Math.max(0, stringVib[i] - dt * 5);
       laneFlash[i] = Math.max(0, laneFlash[i] - dt * 4.5);
-      const baseX = -width/2 + ((i + 0.5) / phase.strings) * width;
-      stringMeshes[i].position.x = baseX + Math.sin(t * 65) * stringVib[i] * 0.06;
-      laneGlowMeshes[i].material.opacity = laneFlash[i] * 0.45;
     }
 
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.m.position.x += p.vx * dt; p.m.position.y += p.vy * dt; p.m.position.z += p.vz * dt;
-      p.vy -= 12 * dt; p.life -= dt;
-      if (p.life <= 0) { scene.remove(p.m); particles.splice(i, 1); }
-    }
+    pulseActive = Math.sin(t * (phase.bpm / 60) * Math.PI * 2) > 0.65;
+    Array.from(bar.children).forEach(b => b.classList.toggle("beat", pulseActive));
 
-    let bassEnergy = 0.5;
-    if (analyser && freqData) {
-      analyser.getByteFrequencyData(freqData);
-      let s = 0; for (let i = 0; i < 8; i++) s += freqData[i];
-      bassEnergy = s / (8 * 255);
+    if (useCanvasFallback) {
+      drawCanvasFallback(t, phase.strings);
+    } else if (renderer && scene && camera) {
+      const width = phase.strings * 0.95;
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i], obj = noteObjs[i];
+        const dtN = n.time - t;
+        if (n.hit || dtN > 2.6 || dtN < -0.6) { obj.grp.visible = false; continue; }
+        obj.grp.visible = true;
+        obj.grp.position.set(-width/2 + ((n.lane + 0.5) / phase.strings) * width, 0.22, 1.8 - (dtN / 2.6) * 20.5);
+        obj.disc.material.color.setHex(n.missed ? 0xff4757 : LANE_HEX[n.lane % 6]);
+      }
+      for (let i = 0; i < stringMeshes.length; i++) {
+        stringMeshes[i].position.x = -width/2 + ((i + 0.5) / phase.strings) * width + Math.sin(t * 65) * stringVib[i] * 0.06;
+        laneGlowMeshes[i].material.opacity = laneFlash[i] * 0.45;
+      }
+      if (stageLight) stageLight.intensity = pulseActive ? 10.5 : 4.2;
+      renderer.render(scene, camera);
     }
-    const pulse = Math.sin(t * (phase.bpm / 60) * Math.PI * 2) > 0.65 || bassEnergy > 0.72;
-    stageLight.intensity = pulse ? 10.5 : 4.2;
-    Array.from(bar.children).forEach((b) => b.classList.toggle("beat", pulse));
 
     rivalPts += dt * (isBattle ? 210 : 110);
     const mult = Math.min(8, 1 + Math.floor(combo / 8));
@@ -920,10 +896,7 @@ async function startGame(battleMode) {
     document.getElementById("hudPPts").textContent = Math.floor(playerPts);
     document.getElementById("hudRPts").textContent = Math.floor(rivalPts);
     document.getElementById("hpBar").style.width = `${hp}%`;
-    const ref = Math.max(1600, playerPts, rivalPts);
-    document.getElementById("rivalBar").style.width = `${Math.min(100, (rivalPts / ref) * 100)}%`;
-
-    renderer.render(scene, camera);
+    document.getElementById("rivalBar").style.width = `${Math.min(100, (rivalPts / Math.max(1600, playerPts, rivalPts)) * 100)}%`;
 
     if (hp <= 0 && isBattle) { finishGame(true); return; }
     if (t >= duration) { finishGame(false); return; }
@@ -952,34 +925,30 @@ async function finishGame(gameOver) {
 }
 
 function switchTab(id) {
-  document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+  document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
   document.getElementById(id).classList.add("active");
-  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
 }
 document.getElementById("bottomNav").addEventListener("click", (e) => { const b = e.target.closest(".nav-btn"); if (b) switchTab(b.dataset.tab); });
 document.getElementById("openProfile").onclick = () => switchTab("tab-profile");
 document.getElementById("saveNameBtn").onclick = () => { const v = document.getElementById("nameInput").value.trim(); if (v) { state.name = v; savePlayer(); } };
 document.getElementById("colorBtn").onclick = () => { state.colorIdx = (state.colorIdx + 1) % COLORS.length; savePlayer(); };
 document.getElementById("offsetSlider").oninput = (e) => { state.offsetMs = Number(e.target.value); savePlayer(); };
-
 document.getElementById("audioInput").addEventListener("change", async (e) => {
   const f = e.target.files && e.target.files[0]; if (!f) return;
-  const ctx = getAudioContext();
+  const ctx = getAudioContext(); if (!ctx) return;
   const ab = await f.arrayBuffer();
   customBuffer = await ctx.decodeAudioData(ab.slice(0));
-  customDuration = customBuffer.duration;
-  customTrackName = f.name;
+  customDuration = customBuffer.duration; customTrackName = f.name;
   customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
   document.getElementById("audioStatus").textContent = `${f.name} • ${customNotes.length} graves detetados`;
   try { await dbPut("tracks", { id: "last", name: f.name, blob: new Blob([ab], { type: f.type || "audio/mpeg" }) }); } catch (_) {}
 });
-
 document.getElementById("clearTrackBtn").onclick = async () => {
   customBuffer = null; customDuration = 0; customNotes = null; customTrackName = "";
   document.getElementById("audioStatus").textContent = "Ritmo da fase ativo.";
   try { await dbDelete("tracks", "last"); } catch (_) {}
 };
-
 document.getElementById("playStageBtn").onclick = () => startGame(false);
 document.getElementById("startBattleBtn").onclick = () => startGame(true);
 document.getElementById("exitBtn").onclick = () => { running = false; stopMusic(); if (rafId) cancelAnimationFrame(rafId); document.getElementById("bottomNav").style.display = "grid"; switchTab("tab-bass"); };
@@ -997,7 +966,19 @@ window.addEventListener("keydown", (e) => {
   const i = KEYS.indexOf(e.key.toLowerCase());
   if (i !== -1 && i < PHASES[selectedPhase].strings) hitLane(i);
 });
-loadPlayer();
+
+migrateLegacyState();
+renderUI();
+(async () => {
+  try {
+    const saved = await dbGet("player", "main");
+    if (saved) state = { ...state, ...saved, upgrades: { ...state.upgrades, ...(saved.upgrades || {}) } };
+  } catch (_) {}
+  document.getElementById("nameInput").value = state.name;
+  document.getElementById("offsetSlider").value = state.offsetMs || 0;
+  renderUI();
+  await restoreLastTrack();
+})();
 </script>
 </body>
 </html>
