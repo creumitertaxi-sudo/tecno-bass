@@ -197,6 +197,7 @@
       <label class="btn btn-blue" style="flex:1;text-align:center;">
         Áudio da Galeria <input type="file" id="audioInput" accept="audio/*" style="display:none;" />
       </label>
+      <button class="btn btn-dark" id="clearTrackBtn" title="Remover faixa salva">Limpar</button>
       <button class="btn btn-green" style="flex:1.25;" id="playStageBtn">JOGAR 3D</button>
     </div>
     <div id="audioStatus" style="font-size:0.74rem;color:#7dd3fc;margin-top:6px;">Ritmo da fase ativo.</div>
@@ -280,7 +281,7 @@
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
 import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/loaders/GLTFLoader.js";
 
-// ========== ESTRUTURA 1 & 2: MANIFEST + SERVICE WORKER EMBUTIDOS ==========
+// ========== MANIFEST + SERVICE WORKER EMBUTIDOS ==========
 (() => {
   const svgIcon = encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
@@ -340,7 +341,7 @@ import { GLTFLoader } from "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/
   }
 })();
 
-// ========== ESTRUTURA 3 & 4: DADOS, GLB OPCIONAIS E INDEXEDDB v2 ==========
+// ========== DADOS, GLB OPCIONAIS E INDEXEDDB v2 ==========
 const BASS_MODELS = [
   { id: "jazz4", name: "Jazz 4C",    strings: 4, price: 0,   glb: "./assets/models/bass_4.glb" },
   { id: "prec4", name: "Precision",  strings: 4, price: 180, glb: "./assets/models/bass_4.glb" },
@@ -397,6 +398,15 @@ async function dbGet(store, id) {
     r.onerror = () => rej(r.error);
   });
 }
+async function dbDelete(store, id) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).delete(id);
+    tx.oncomplete = () => res(true);
+    tx.onerror = () => rej(tx.error);
+  });
+}
 
 let state = {
   id: "main", name: "Clenilson_Bass", xp: 0, level: 0, coins: 250, stars: 50,
@@ -424,6 +434,33 @@ function migrateLegacyState() {
   }
 }
 
+let selectedPhase = 0, customBuffer = null, customDuration = 0, customNotes = null, customTrackName = "";
+let audioCtx = null, analyser = null, freqData = null, musicSource = null, musicStart = 0;
+
+function getAudioContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!audioCtx) audioCtx = new AC();
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+
+async function restoreLastTrack() {
+  try {
+    const savedTrack = await dbGet("tracks", "last");
+    if (!savedTrack || !savedTrack.blob) return;
+    const ctx = getAudioContext();
+    const ab = await savedTrack.blob.arrayBuffer();
+    customBuffer = await ctx.decodeAudioData(ab.slice(0));
+    customDuration = customBuffer.duration;
+    customTrackName = savedTrack.name || "Faixa salva";
+    customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
+    document.getElementById("audioStatus").textContent =
+      `Restaurado: ${customTrackName} • ${customNotes.length} graves detetados`;
+  } catch (_) {
+    document.getElementById("audioStatus").textContent = "Ritmo da fase ativo.";
+  }
+}
+
 async function loadPlayer() {
   migrateLegacyState();
   try {
@@ -433,6 +470,7 @@ async function loadPlayer() {
   document.getElementById("nameInput").value = state.name;
   document.getElementById("offsetSlider").value = state.offsetMs || 0;
   renderUI();
+  await restoreLastTrack();
 }
 
 async function savePlayer() {
@@ -451,9 +489,6 @@ function addXP(v) {
   state.xp += v;
   while (state.xp >= 100 + state.level * 50) { state.xp -= 100 + state.level * 50; state.level++; }
 }
-
-let selectedPhase = 0, customBuffer = null, customDuration = 0, customNotes = null;
-let audioCtx = null, analyser = null, freqData = null, musicSource = null, musicStart = 0;
 
 function renderUI() {
   const need = 100 + state.level * 50;
@@ -506,7 +541,15 @@ function renderUI() {
     const d = document.createElement("div");
     d.className = "phase-item" + (p.id === selectedPhase ? " selected" : "");
     d.innerHTML = `<div><strong>${p.name}</strong><div style="font-size:0.72rem;color:var(--muted)">${p.strings} cordas • ${p.bpm} BPM</div></div><b style="color:var(--accent)">${state.best[p.id] ? state.best[p.id] + " pts" : p.strings + "c"}</b>`;
-    d.onclick = () => { selectedPhase = p.id; renderUI(); };
+    d.onclick = async () => {
+      selectedPhase = p.id;
+      if (customBuffer) {
+        customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
+        document.getElementById("audioStatus").textContent =
+          `${customTrackName} • ${customNotes.length} graves detetados (${p.strings}c)`;
+      }
+      renderUI();
+    };
     pl.appendChild(d);
   });
   document.getElementById("phaseStrings").textContent = `${PHASES[selectedPhase].strings} Cordas`;
@@ -557,11 +600,64 @@ function buildPhaseNotes(phase) {
   return out;
 }
 
+// ========== SYNTH DE BAIXO AO TOCAR ==========
+function playBassPluck(lane, strings, isHit = true) {
+  try {
+    const ctx = getAudioContext();
+    const now = ctx.currentTime;
+    const baseFreqs = strings === 6 ? [31.0, 41.2, 55.0, 73.4, 98.0, 130.8]
+      : strings === 5 ? [31.0, 41.2, 55.0, 73.4, 98.0]
+      : [41.2, 55.0, 73.4, 98.0];
+    const freq = baseFreqs[lane] || 55.0;
+
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.985, now + 0.24);
+
+    filter.type = "lowpass";
+    filter.Q.value = 3.2;
+    filter.frequency.setValueAtTime(isHit ? 540 : 280, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+
+    const peak = isHit ? 0.16 : 0.07;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.3);
+  } catch (_) {}
+}
+
+// ========== THREE.JS + RESIZE ==========
 const gltfLoader = new GLTFLoader();
 let scene, camera, renderer, stageLight, bassRig, handMesh, stringMeshes = [], laneGlowMeshes = [], noteObjs = [], particles = [];
+let sceneGeneration = 0;
 let running = false, rafId = null, notes = [], duration = 46, isBattle = false;
 let playerPts = 0, rivalPts = 0, hp = 100, combo = 0, maxCombo = 0, perfects = 0, greats = 0, misses = 0, helpTimer = 0;
 let simTime = 0, stringVib = [], laneFlash = [];
+
+function resizeThreeRenderer() {
+  const host = document.getElementById("threeHost");
+  if (!renderer || !camera || !host) return;
+  const w = Math.max(1, host.clientWidth || 360);
+  const h = Math.max(1, host.clientHeight || 420);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h, false);
+}
+
+const resizeObserver = new ResizeObserver(() => resizeThreeRenderer());
+window.addEventListener("resize", resizeThreeRenderer);
 
 function createProceduralBass(strings, colorHex) {
   const group = new THREE.Group();
@@ -582,8 +678,12 @@ function createProceduralBass(strings, colorHex) {
 
 async function initScene(strings) {
   const host = document.getElementById("threeHost");
+  resizeObserver.disconnect();
   host.innerHTML = "";
-  const w = host.clientWidth || 360, h = host.clientHeight || 420;
+  const gen = ++sceneGeneration;
+
+  const w = Math.max(1, host.clientWidth || 360);
+  const h = Math.max(1, host.clientHeight || 420);
 
   scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x08101c, 0.042);
@@ -592,9 +692,10 @@ async function initScene(strings) {
   camera.lookAt(0, 0.3, -5.0);
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setSize(w, h);
+  renderer.setSize(w, h, false);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   host.appendChild(renderer.domElement);
+  resizeObserver.observe(host);
 
   scene.add(new THREE.AmbientLight(0x88a8d8, 0.95));
   stageLight = new THREE.PointLight(COLORS[state.colorIdx].hex, 7, 30);
@@ -652,7 +753,8 @@ async function initScene(strings) {
   bassRig = createProceduralBass(strings, COLORS[state.colorIdx].hex);
   scene.add(bassRig);
   gltfLoader.load(eq.glb, (gltf) => {
-    scene.remove(bassRig);
+    if (gen !== sceneGeneration || !scene) return;
+    if (bassRig) scene.remove(bassRig);
     bassRig = gltf.scene;
     bassRig.scale.set(0.65, 0.65, 0.65);
     bassRig.position.set(0, 0.2, 5.2);
@@ -730,6 +832,7 @@ function hitLane(lane) {
 
   if (best) {
     best.hit = true;
+    playBassPluck(lane, strings, true);
     combo++; maxCombo = Math.max(maxCombo, combo);
     const mult = Math.min(8, 1 + Math.floor(combo / 8));
     spawnParticles(lane);
@@ -741,6 +844,7 @@ function hitLane(lane) {
       showJudge(`GREAT x${mult}`, "#38bdf8");
     }
   } else {
+    playBassPluck(lane, strings, false);
     misses++; combo = 0; hp = Math.max(0, hp - 7);
     showJudge("MISS", "#ff4757");
   }
@@ -796,16 +900,15 @@ async function startGame(battleMode) {
   await runCountdown();
 
   if (customBuffer) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    audioCtx = audioCtx || new AC();
-    if (audioCtx.state === "suspended") await audioCtx.resume();
-    musicSource = audioCtx.createBufferSource();
+    const ctx = getAudioContext();
+    if (ctx.state === "suspended") await ctx.resume();
+    musicSource = ctx.createBufferSource();
     musicSource.buffer = customBuffer;
-    analyser = audioCtx.createAnalyser(); analyser.fftSize = 128;
+    analyser = ctx.createAnalyser(); analyser.fftSize = 128;
     freqData = new Uint8Array(analyser.frequencyBinCount);
-    musicSource.connect(analyser); analyser.connect(audioCtx.destination);
+    musicSource.connect(analyser); analyser.connect(ctx.destination);
     musicSource.start(0);
-    musicStart = audioCtx.currentTime;
+    musicStart = ctx.currentTime;
   }
 
   running = true;
@@ -914,16 +1017,25 @@ document.getElementById("openProfile").onclick = () => switchTab("tab-profile");
 document.getElementById("saveNameBtn").onclick = () => { const v = document.getElementById("nameInput").value.trim(); if (v) { state.name = v; savePlayer(); } };
 document.getElementById("colorBtn").onclick = () => { state.colorIdx = (state.colorIdx + 1) % COLORS.length; savePlayer(); };
 document.getElementById("offsetSlider").oninput = (e) => { state.offsetMs = Number(e.target.value); savePlayer(); };
+
 document.getElementById("audioInput").addEventListener("change", async (e) => {
   const f = e.target.files && e.target.files[0]; if (!f) return;
-  const AC = window.AudioContext || window.webkitAudioContext; audioCtx = audioCtx || new AC();
+  const ctx = getAudioContext();
   const ab = await f.arrayBuffer();
-  customBuffer = await audioCtx.decodeAudioData(ab.slice(0));
+  customBuffer = await ctx.decodeAudioData(ab.slice(0));
   customDuration = customBuffer.duration;
+  customTrackName = f.name;
   customNotes = await detectBassNotes(customBuffer, PHASES[selectedPhase].strings);
   document.getElementById("audioStatus").textContent = `${f.name} • ${customNotes.length} graves detetados`;
   try { await dbPut("tracks", { id: "last", name: f.name, blob: new Blob([ab], { type: f.type || "audio/mpeg" }) }); } catch (_) {}
 });
+
+document.getElementById("clearTrackBtn").onclick = async () => {
+  customBuffer = null; customDuration = 0; customNotes = null; customTrackName = "";
+  document.getElementById("audioStatus").textContent = "Ritmo da fase ativo.";
+  try { await dbDelete("tracks", "last"); } catch (_) {}
+};
+
 document.getElementById("playStageBtn").onclick = () => startGame(false);
 document.getElementById("startBattleBtn").onclick = () => startGame(true);
 document.getElementById("exitBtn").onclick = () => { running = false; stopMusic(); if (rafId) cancelAnimationFrame(rafId); document.getElementById("bottomNav").style.display = "grid"; switchTab("tab-bass"); };
@@ -946,4 +1058,3 @@ loadPlayer();
 </body>
 </html>
 
- 
